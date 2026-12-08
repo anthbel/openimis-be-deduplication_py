@@ -18,13 +18,12 @@ from deduplication.gql_queries import (
     DuplicateCandidateGQLType,
     DuplicateCandidateResolveCheckGQLType,
 )
-from deduplication.masking import mask_summary_values, unmasked_candidate_order_by
+from deduplication.masking import unmasked_candidate_order_by
 from deduplication.models import DuplicateCandidate
 from deduplication.optional_apps import (
     beneficiary_search_perms, require_beneficiary_deduplication, require_payment_deduplication,
 )
 from deduplication.services import ResolveRefusal, check_resolve
-from individual.data_masking import may_see_masked
 
 
 def _rows_in_scope(rows, visible):
@@ -96,7 +95,7 @@ class Query(graphene.ObjectType):
         Query._check_permissions(info.context.user, beneficiary_search_perms())
         require_beneficiary_deduplication()
         from social_protection.models import Beneficiary
-        from deduplication.services import get_beneficiary_duplication_aggregation
+        from deduplication.services import beneficiary_duplication_summary
 
         if not columns:
             return ["deduplication.validation.no_columns_provided"]
@@ -104,21 +103,10 @@ class Query(graphene.ObjectType):
         individual_columns = ['first_name', 'last_name', 'dob']
         check_summary_columns(Beneficiary, columns, individual_columns, person='individual')
         columns = [f'individual__{column}' if column in individual_columns else column for column in columns]
-        aggr = get_beneficiary_duplication_aggregation(columns=columns, benefit_plan_id=benefit_plan_id)
-        aggr = _rows_in_scope(aggr, lambda ids: Beneficiary.get_queryset(
+        rows = beneficiary_duplication_summary(info.context.user, columns, benefit_plan_id)
+        rows = _rows_in_scope(rows, lambda ids: Beneficiary.get_queryset(
             Beneficiary.objects.filter(id__in=ids), info.context.user))
-        masked = not may_see_masked(info.context.user)
-        rows = list()
-        for row in aggr:
-            individual_columns = [f'individual__{column}' for column in individual_columns]
-            count = row.pop('id_count')
-            ids = row.pop('ids')
-            row_column_values = {column: str(row[column])
-                                 for
-                                 column in row}
-            if masked:
-                mask_summary_values(Beneficiary, row_column_values, person='individual')
-            rows.append(DeduplicationSummaryRowGQLType(column_values=row_column_values, count=count, ids=ids))
+        rows = [DeduplicationSummaryRowGQLType(**row) for row in rows]
 
         return DeduplicationSummaryGQLType(rows=rows)
 
@@ -131,29 +119,18 @@ class Query(graphene.ObjectType):
         require_payment_deduplication()
         from individual.models import Individual
         from payroll.models import BenefitConsumption
-        from deduplication.services import get_benefit_consumption_duplication_aggregation
+        from deduplication.services import benefit_duplication_summary
 
         if not columns:
             return ["deduplication.validation.no_columns_provided"]
 
-        # Add prefix to individual columns
         individual_columns = ['first_name', 'last_name', 'dob']
         check_summary_columns(Individual, columns, individual_columns)
-        columns = [f'{column}' if column in individual_columns else column for column in columns]
 
-        # Fetch the aggregation data
-        aggr = get_benefit_consumption_duplication_aggregation(columns=columns, payment_cycle_id=payment_cycle_id)
-        aggr = _rows_in_scope(aggr, lambda ids: BenefitConsumption.objects.filter(
+        rows = benefit_duplication_summary(info.context.user, columns, payment_cycle_id)
+        rows = _rows_in_scope(rows, lambda ids: BenefitConsumption.objects.filter(
             id__in=ids, individual__in=Individual.get_queryset(None, info.context.user)))
-        masked = not may_see_masked(info.context.user)
-        rows = []
-        for row in aggr:
-            count = row.pop('id_count')
-            ids = row.pop('ids')
-            row_column_values = {column: str(row[column]) for column in row}
-            if masked:
-                mask_summary_values(BenefitConsumption, row_column_values, person='individual')
-            rows.append(DeduplicationSummaryRowGQLType(column_values=row_column_values, count=count, ids=ids))
+        rows = [DeduplicationSummaryRowGQLType(**row) for row in rows]
 
         return DeduplicationSummaryGQLType(rows=rows)
 

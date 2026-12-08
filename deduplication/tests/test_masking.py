@@ -146,8 +146,11 @@ class SummaryMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.admin = LogInHelper().get_or_create_user_api()
-        masked = create_right_only_user("dedup_sum_masked", ["gql_beneficiary_search_perms"])
-        unmasked = create_right_only_user("dedup_sum_unmasked", ["gql_beneficiary_search_perms", UNMASK])
+        # The person's search right: without it every individual__ column is masked whatever the masked-data
+        # right (test_column_rights).
+        readers = ["gql_beneficiary_search_perms", "gql_individual_search_perms"]
+        masked = create_right_only_user("dedup_sum_masked", readers)
+        unmasked = create_right_only_user("dedup_sum_unmasked", [*readers, UNMASK])
         cls.masked_token = BaseTestContext(user=masked).get_jwt()
         cls.unmasked_token = BaseTestContext(user=unmasked).get_jwt()
 
