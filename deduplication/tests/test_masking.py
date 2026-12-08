@@ -5,6 +5,7 @@ from unittest import mock
 import graphene
 
 from core.models.openimis_graphql_test_case import BaseTestContext, openIMISGraphQLTestCase
+from core.mutation_log_secrets import MASK
 from core.test_helpers import create_right_only_user
 from deduplication.models import DuplicateCandidate
 from deduplication.sources import order_pair
@@ -153,6 +154,8 @@ class SummaryMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
         unmasked = create_right_only_user("dedup_sum_unmasked", [*readers, UNMASK])
         cls.masked_token = BaseTestContext(user=masked).get_jwt()
         cls.unmasked_token = BaseTestContext(user=unmasked).get_jwt()
+        person_blind = create_right_only_user("dedup_sum_person_blind", ["gql_beneficiary_search_perms"])
+        cls.person_blind_token = BaseTestContext(user=person_blind).get_jwt()
 
         cls.plan = BenefitPlan(**{**benefit_plan_data, "code": "MASKBP"})
         cls.plan.save(username=cls.admin.username)
@@ -194,6 +197,15 @@ class SummaryMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
     def test_benefit_summary_is_clear_with_the_masked_data_right(self):
         self.assertEqual(self._benefit_rows(self.unmasked_token), [(2, {
             "individual__first_name": "Maskfirst", "individual__last_name": "Clearlast", "phone": "+25779000001"})])
+
+    def test_a_person_column_the_user_may_not_read_gets_the_rights_mask_in_the_beneficiary_summary(self):
+        rows = self._rows(self.person_blind_token, BENEFICIARY_SUMMARY_QUERY, {"plan": str(self.plan.id)})
+        self.assertEqual(rows, [(2, {"individual__first_name": MASK, "individual__last_name": MASK,
+                                     "phone": MASKED, "k1": "v1"})])
+
+    def test_a_person_column_the_user_may_not_read_gets_the_rights_mask_in_the_benefit_summary(self):
+        self.assertEqual(self._benefit_rows(self.person_blind_token), [(2, {
+            "individual__first_name": MASK, "individual__last_name": MASK, "phone": MASK})])
 
     def test_every_column_form_reading_a_masked_person_field_is_masked_in_the_beneficiary_summary(self):
         beneficiary_mask_off(self)
