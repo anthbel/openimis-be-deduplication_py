@@ -24,6 +24,13 @@ JSON keys (`individual__<column>`, `individual__json_ext__<key>`), or a bare `js
 following any other relation is refused before any query, naming the column
 (`the summary column <column> is not allowed`), whoever the user.
 
+Each column is also validated in full by core's `field_path_relations`: a segment that looks like a
+secret, a reverse or many-to-many relation, a lookup, or a JSON key that is not a plain identifier
+raises `FieldPathRefused` before any query. The value of a column crossing a relation to a model whose
+`query` right the user lacks, or which declares none (for example any `individual__` column without the
+person search right), is given as core's `MASK` (`********`) whatever the masked-data right; that mask
+takes precedence over the masked-data string mask. Grouping still uses every column.
+
 The `businessData` of the beneficiary and payment review tasks is masked the same way for a
 reader without 900101: each beneficiary or benefit row, its person, and the summary row
 (`column_values`) the task was made from.

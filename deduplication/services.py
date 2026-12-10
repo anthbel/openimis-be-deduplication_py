@@ -19,12 +19,14 @@ from django.db import transaction
 
 from core.datetimes.ad_datetime import AdDate
 from core.models import ExtendableModel, HistoryModel, User, HistoryBusinessModel
+from core.mutation_log_secrets import MASK
+from core.rights_scope import field_path_refusal, field_path_relations
 from core.services.utils import model_representation, output_exception
 from core.signals import register_service_signal
 from core.utils import to_json_safe_value
 from deduplication.apps import DeduplicationConfig
 from deduplication.column_resolution import resolve_columns, is_model_column
-from deduplication.masking import mask_review_task_data
+from deduplication.masking import mask_review_task_data, mask_summary_values
 from deduplication.models import DuplicateCandidate, ScanState
 from deduplication.optional_apps import require_beneficiary_deduplication, require_payment_deduplication
 from deduplication.sources import Candidate, MergePlan, MergeRefusal, Watermark, merge_preparers, order_pair, \
@@ -325,6 +327,10 @@ class CreateDeduplicationPaymentReviewTasksService:
         return fields_to_exclude
 
 
+# The Individual columns the benefit summary reads through BenefitConsumption.individual.
+BENEFIT_INDIVIDUAL_COLUMNS = ('first_name', 'last_name', 'dob')
+
+
 def get_beneficiary_duplication_aggregation(columns: List[str] = None, benefit_plan_id: str = None):
     require_beneficiary_deduplication()
     from social_protection.models import Beneficiary
@@ -340,6 +346,16 @@ def get_beneficiary_duplication_aggregation(columns: List[str] = None, benefit_p
     return get_duplication_aggregation(Beneficiary, columns=db_columns, json_ext_keys=json_keys, filters=filters)
 
 
+def _beneficiary_summary_paths(columns):
+    """The paths the beneficiary aggregation reads from Beneficiary rows, keyed by output column."""
+    from social_protection.models import Beneficiary
+
+    db_columns, json_keys = _resolve_columns(Beneficiary, columns)
+    paths = {column: column for column in db_columns}
+    paths.update({key: f'json_ext__{key}' for key in json_keys})
+    return paths
+
+
 def get_benefit_consumption_duplication_aggregation(columns: List[str] = None, payment_cycle_id: str = None):
     require_payment_deduplication()
     from payroll.models import BenefitConsumption, BenefitConsumptionStatus, PayrollBenefitConsumption, PayrollStatus
@@ -350,6 +366,7 @@ def get_benefit_consumption_duplication_aggregation(columns: List[str] = None, p
         raise ValueError("Payment Cycle not specified")
 
     db_columns, json_keys = _resolve_columns(Individual, columns)
+    _benefit_summary_paths(db_columns, json_keys)
     benefit_consumption_ids = PayrollBenefitConsumption.objects.filter(
         payroll__payment_cycle_id=payment_cycle_id,
         payroll__status=PayrollStatus.PENDING_APPROVAL
@@ -362,6 +379,78 @@ def get_benefit_consumption_duplication_aggregation(columns: List[str] = None, p
     ]
 
     return get_duplication_benefit_aggregation(BenefitConsumption, columns=db_columns, json_ext_keys=json_keys, filters=filters)
+
+
+def _benefit_summary_paths(db_columns, json_keys):
+    """
+    The paths the benefit aggregation reads from BenefitConsumption rows, keyed by output column
+    (see get_duplication_benefit_aggregation). Raises `core.rights_scope.FieldPathRefused` for a
+    path that may not be read from BenefitConsumption whatever the rights.
+    """
+    from payroll.models import BenefitConsumption
+
+    paths = {}
+    for column in db_columns:
+        path = f'individual__{column}' if column in BENEFIT_INDIVIDUAL_COLUMNS else column
+        paths[path] = path
+    paths.update({key: f'individual__json_ext__{key}' for key in json_keys})
+    for path in paths.values():
+        field_path_relations(BenefitConsumption, path)
+    return paths
+
+
+def beneficiary_duplication_summary(user, columns: List[str], benefit_plan_id) -> List[dict]:
+    """Duplicate beneficiaries of a plan, values `user` may not read masked."""
+    require_beneficiary_deduplication()
+    from social_protection.models import Beneficiary
+
+    paths = _beneficiary_summary_paths(columns)
+    aggregation = get_beneficiary_duplication_aggregation(columns=columns, benefit_plan_id=benefit_plan_id)
+    return _summary_rows(user, Beneficiary, aggregation, paths)
+
+
+def benefit_duplication_summary(user, columns: List[str], payment_cycle_id) -> List[dict]:
+    """Duplicate benefits of a payment cycle, values `user` may not read masked."""
+    require_payment_deduplication()
+    from payroll.models import BenefitConsumption
+
+    paths = _benefit_summary_paths(*_resolve_columns(Individual, columns))
+    aggregation = get_benefit_consumption_duplication_aggregation(columns=columns, payment_cycle_id=payment_cycle_id)
+    return _summary_rows(user, BenefitConsumption, aggregation, paths)
+
+
+def _summary_rows(user, model, aggregation, paths):
+    """
+    Rows of `aggregation` as ``{column_values, count, ids}``.
+
+    The aggregation groups on every requested column, readable or not: finding the
+    duplicates matters more than hiding a column from the grouping. What leaves the
+    backend is masked: the values of a column whose path crosses a relation to a model
+    `user` may not read (OP-3353, CVE-2026-82492) get `core.mutation_log_secrets.MASK`;
+    for a user without the masked-data right, the values of a column reading a masked
+    field get the mask placeholder (`deduplication.masking.mask_summary_values`).
+    A column masked for both reasons gets `MASK`.
+    """
+    masked = {
+        column for column, path in paths.items()
+        if field_path_refusal(user, model, path) is not None
+    }
+    if masked:
+        logger.info(
+            "deduplication summary on %s: values of %s masked for user %s",
+            model.__name__, sorted(masked), getattr(user, 'id', None),
+        )
+    hide_masked_fields = not _may_see_masked(user)
+    rows = []
+    for row in aggregation:
+        count = row.pop('id_count')
+        ids = row.pop('ids')
+        column_values = {column: str(value) for column, value in row.items()}
+        if hide_masked_fields:
+            mask_summary_values(model, column_values, person='individual')
+        column_values.update({column: MASK for column in column_values if column in masked})
+        rows.append({'column_values': column_values, 'count': count, 'ids': ids})
+    return rows
 
 
 def get_duplication_aggregation(model: Union[Type[ExtendableModel], Type[HistoryModel]], columns: List[str] = None,
@@ -393,8 +482,8 @@ def get_duplication_benefit_aggregation(
                          for key in json_ext_keys}
         queryset = queryset.annotate(**json_ext_aggr)
 
-    individual_columns = ['first_name', 'last_name', 'dob']
-    columns = [f'individual__{column}' if column in individual_columns else column for column in columns]
+    columns = [f'individual__{column}' if column in BENEFIT_INDIVIDUAL_COLUMNS else column
+               for column in columns]
     values = (columns or list()) + (json_ext_keys or list())
     if not values:
         raise ValueError("At least one column required")
@@ -406,7 +495,22 @@ def get_duplication_benefit_aggregation(
 
 def _resolve_columns(model: Union[Type[ExtendableModel], Type[HistoryModel]], columns: List[str]) -> Tuple[
         List[str], List[str]]:
-    return resolve_columns(model, columns)
+    """
+    Split `columns` into field paths of `model` and keys of its ``json_ext``.
+
+    Every column is validated in full, not only its first segment: a path matching
+    `core.mutation_log_secrets.is_secret_key`, a reverse relation, a lookup, or a JSON
+    key that is not a plain identifier raises `core.rights_scope.FieldPathRefused`
+    (a ValueError) - OP-3353, CVE-2026-82492. Rights are applied when the values leave
+    the backend (`_summary_rows`), not here: the grouping uses every column.
+    """
+    fields, json_fields = resolve_columns(model, columns)
+    for column in fields:
+        field_path_relations(model, column)
+    for key in json_fields:
+        field_path_relations(model, f'json_ext__{key}')
+
+    return fields, json_fields
 
 
 def _is_model_column(model: Union[Type[ExtendableModel], Type[HistoryModel]], column: str) -> bool:
