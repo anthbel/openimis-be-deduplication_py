@@ -245,16 +245,30 @@ class TransactionIdRuleTest(TestCase):
         self.assertFalse(self.old(xmin, xmin, xmax, None))
         self.assertFalse(self.old(xmax - 1, xmin, xmax, xmin + 10))
 
-    def test_a_frozen_id_unwrapped_into_the_future_is_old_unless_at_or_above_the_own_transaction(self):
+    def test_a_frozen_id_unwrapped_into_the_future_is_old_unless_within_the_own_window(self):
+        from deduplication.sources.snapshot import OWN_WINDOW
+
         xmax, xmin = 3 * self.EPOCH + 100, 3 * self.EPOCH + 50
         ancient = xmax - 3_000_000_000
+        unwrapped = ancient + self.EPOCH
         self.assertTrue(self.old(ancient, xmin, xmax, None))
         self.assertTrue(self.old(ancient, xmin, xmax, xmax + 2_000_000_000))
-        self.assertFalse(self.old(ancient, xmin, xmax, xmax + 1))
+        self.assertTrue(self.old(ancient, xmin, xmax, xmax + 1))
+        self.assertTrue(self.old(ancient, xmin, xmax, unwrapped - OWN_WINDOW))
+        self.assertFalse(self.old(ancient, xmin, xmax, unwrapped - OWN_WINDOW + 1))
+        self.assertFalse(self.old(ancient, xmin, xmax, unwrapped))
+
+    def test_a_row_frozen_long_ago_is_old_inside_a_transaction_with_an_id(self):
+        """The probe of the scan: raw xmin 734 read at next xid 2 300 000 000, by a transaction holding an id."""
+        xmax = 2_300_000_000
+        self.assertTrue(self.old(734, xmax - 10, xmax, xmax - 5))
 
     def test_the_own_transaction_at_or_above_xmax_is_not_old(self):
+        from deduplication.sources.snapshot import OWN_WINDOW
+
         xmax, xmin = 3 * self.EPOCH + 100, 3 * self.EPOCH + 50
         own = xmax + 2
         self.assertFalse(self.old(own, xmin, xmax, own))
         self.assertFalse(self.old(own + 5, xmin, xmax, own))
+        self.assertFalse(self.old(own + OWN_WINDOW - 1, xmin, xmax, own))
         self.assertTrue(self.old(xmax + 1, xmin, xmax, own))

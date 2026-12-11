@@ -202,7 +202,12 @@ A row version counts as old when its transaction id is below `xmin`, or when it 
 or above the current statement's xmax without being the current transaction's own (a
 version frozen more than 2^31 transactions ago: the 32-bit `xmin` is unwrapped in the 2^32
 window around the current transaction id, and a running transaction's rows are not
-visible). A version is read by the scan when it counts as old or it is in `seen`, in the
+visible). The current transaction's own ids are its id and the `OWN_WINDOW` (2^24) ids
+above it, which its subtransactions take. A frozen version that unwraps inside that window
+counts as not read, so its row is scanned again; a version the transaction wrote with an id
+past the window would count as read without having been scanned, which happens only when
+2^24 transaction ids are assigned in the cluster while one scan transaction runs. A version
+is read by the scan when it counts as old or it is in `seen`, in the
 same cluster. The next scan of the source revisits every row whose current version that
 scan did not read, as well as every row past the `(date_updated, id)` cursor, however long
 the writing transaction ran. A subject source covers a subject only when the last scan read
