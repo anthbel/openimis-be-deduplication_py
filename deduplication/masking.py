@@ -11,6 +11,11 @@ from tasks_management.data_masking import unmasked_json_order_by
 
 JSON_EXT = "json_ext"
 JSON_LOOKUP = JSON_EXT + "__"
+# The person columns a beneficiary merge selection names by their bare name in its ``values``; any other key is a
+# column or json_ext key of the reviewed row (``services.merge_duplicate_beneficiaries``).
+MERGE_PERSON_FIELDS = ("first_name", "last_name", "dob")
+# The task's json_ext key under which each approver's resolve payload is kept, by user id (tasks_management).
+RESOLVE_DATA_KEY = "additional_resolve_data"
 
 
 def reads_masked_column(model, column, person=None):
@@ -92,32 +97,65 @@ def mask_review_task_data(model, serialized_data):
     return serialized_data
 
 
+def _mask_approver_values(task, mask_values):
+    """Masks in place the ``values`` of each approver's resolve payload in the task's json_ext: a dict by
+    ``mask_values``, any other value whole. A resolve data that is not a dict of payloads is replaced whole."""
+    json_ext = getattr(task, "json_ext", None)
+    if not isinstance(json_ext, dict) or json_ext.get(RESOLVE_DATA_KEY) is None:
+        return
+    payloads = json_ext[RESOLVE_DATA_KEY]
+    if not isinstance(payloads, dict):
+        json_ext[RESOLVE_DATA_KEY] = MASK_PLACEHOLDER
+        return
+    for payload in payloads.values():
+        if not isinstance(payload, dict) or payload.get("values") is None:
+            continue
+        if isinstance(payload["values"], dict):
+            mask_values(payload["values"])
+        else:
+            payload["values"] = MASK_PLACEHOLDER
+
+
 def summary_review_task_masker(model):
     """A task masker for the review tasks made from a duplication summary row of ``model`` rows (beneficiaries
-    or benefits): the stored row's ``column_values`` masked as the summaries mask them. Registered with
-    individual's task mask, which applies it for a reader without the masked-data right."""
+    or benefits): the stored row's ``column_values`` masked as the summaries mask them, and the merge values the
+    approvers recorded, each person column (``MERGE_PERSON_FIELDS``) masked as the person's and any other key as
+    a column or json_ext key of ``model``. Registered with individual's task mask, which applies it for a reader
+    without the masked-data right."""
+
+    def mask_values(values):
+        for key in values:
+            column = f"individual__{key}" if key in MERGE_PERSON_FIELDS else key
+            if reads_masked_column(model, column, person="individual"):
+                values[key] = MASK_PLACEHOLDER
 
     def mask(task):
         data = getattr(task, "data", None)
         column_values = data.get("column_values") if isinstance(data, dict) else None
         if isinstance(column_values, dict):
             mask_summary_values(model, column_values, person="individual")
+        _mask_approver_values(task, mask_values)
         return task
 
     return mask
 
 
+def _mask_every_value(values):
+    for key in values:
+        values[key] = MASK_PLACEHOLDER
+
+
 def wholly_masked_review_task(task):
     """A task masker for the review tasks made from a duplication summary row of a model whose app is not
-    installed: every value of the stored row's ``column_values`` is replaced by the string mask, whatever its
-    column; a ``column_values`` that is not a dict is replaced whole."""
+    installed: every value of the stored row's ``column_values`` and of the approvers' merge values is replaced
+    by the string mask, whatever its column; a ``column_values`` that is not a dict is replaced whole."""
     data = getattr(task, "data", None)
     column_values = data.get("column_values") if isinstance(data, dict) else None
     if isinstance(column_values, dict):
-        for column in column_values:
-            column_values[column] = MASK_PLACEHOLDER
+        _mask_every_value(column_values)
     elif column_values is not None:
         data["column_values"] = MASK_PLACEHOLDER
+    _mask_approver_values(task, _mask_every_value)
     return task
 
 
