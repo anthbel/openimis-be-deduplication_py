@@ -1,12 +1,15 @@
 """The evidence a review task copies from its candidate is masked by individual's task mask for a reader without
 the masked-data right, on the task queries and from the candidate."""
 import json
+from types import SimpleNamespace
 from unittest import mock
 
 import graphene
+from django.test import TestCase
 
 from core.models.openimis_graphql_test_case import BaseTestContext, openIMISGraphQLTestCase
 from core.test_helpers import create_right_only_user
+from deduplication.masking import wholly_masked_review_task
 from deduplication.models import DuplicateCandidate
 from deduplication.services import (
     DUPLICATE_CANDIDATE_TASK_SOURCE, CreateDeduplicationPaymentReviewTasksService,
@@ -118,6 +121,19 @@ class ReviewTaskMaskingTest(openIMISGraphQLTestCase):
 TASK_NODE_QUERY = """
 query Task($id: ID!) { node(id: $id) { ... on TaskGQLType { data businessData } } }
 """
+TASK_NODE_JSON_EXT_QUERY = """
+query Task($id: ID!) { node(id: $id) { ... on TaskGQLType { jsonExt } } }
+"""
+TASK_JSON_EXT_QUERY = """
+query { task(source: "%s") { edges { node { jsonExt } } } }
+"""
+TASK_HISTORY_JSON_EXT_QUERY = """
+query { taskHistory(source: "%s") { edges { node { jsonExt } } } }
+"""
+# The merge values an approver records on a review task: person columns by their bare name, the reviewed row's
+# status and json_ext keys.
+APPROVER_VALUES = {"first_name": "Sumfirst", "last_name": "Clearlast", "dob": "1990-01-01", "status": "ACTIVE",
+                   "phone": "+25779000002", "k1": "v1"}
 
 
 class SummaryReviewTaskDataMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
@@ -156,10 +172,15 @@ class SummaryReviewTaskDataMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCas
                 business_data_serializer=f"deduplication.services.{service.__name__}.{method}",
                 data={"ids": ids, "count": 2,
                       "column_values": {"individual__first_name": "Sumfirst", "phone": "+25779000002", "k1": "v1"}},
+                json_ext={"additional_resolve_data": {str(reader.id): {"beneficiaryIds": ids,
+                                                                       "values": dict(APPROVER_VALUES)}}},
                 status=Task.Status.ACCEPTED, task_group=group,
             )
             task.save(username=admin.username)
+            cls.stored_json_ext[service.get_class_name()] = task.json_ext
             return graphene.relay.Node.to_global_id("TaskGQLType", str(task.id))
+
+        cls.stored_json_ext = {}
 
         cls.tasks = {
             CreateDeduplicationReviewTasksService.get_class_name(): task(
@@ -188,6 +209,36 @@ class SummaryReviewTaskDataMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCas
         self.assertTrue(history)
         values += [json.loads(edge["node"]["data"])["column_values"] for edge in history]
         return values
+
+    def _approver_values(self, who, source):
+        """The merge values an approver recorded, as ``who`` reads them in jsonExt on the task node, the task
+        list and the task history."""
+        token = self.tokens[who]
+        node = self._query(token, TASK_NODE_JSON_EXT_QUERY, {"id": self.tasks[source]})["node"]
+        json_exts = [node["jsonExt"]]
+        list_query = TASK_JSON_EXT_QUERY % source
+        json_exts += [edge["node"]["jsonExt"] for edge in self._query(token, list_query)["task"]["edges"]]
+        history = self._query(token, TASK_HISTORY_JSON_EXT_QUERY % source)["taskHistory"]["edges"]
+        self.assertTrue(history)
+        json_exts += [edge["node"]["jsonExt"] for edge in history]
+        return [entry["values"] for json_ext in json_exts
+                for entry in json.loads(json_ext)["additional_resolve_data"].values()]
+
+    def test_the_approver_values_are_masked_without_the_masked_data_right(self):
+        for source in self.tasks:
+            with self.subTest(source=source):
+                for values in self._approver_values("reader", source):
+                    self.assertEqual(values, {**APPROVER_VALUES, "first_name": MASKED, "dob": MASKED,
+                                              "phone": MASKED})
+
+    def test_the_approver_values_are_clear_with_the_masked_data_right_and_stored_unchanged(self):
+        for source in self.tasks:
+            with self.subTest(source=source):
+                for values in self._approver_values("unmasked", source):
+                    self.assertEqual(values, APPROVER_VALUES)
+                self._approver_values("reader", source)
+                stored = Task.objects.get(id=graphene.relay.Node.from_global_id(self.tasks[source])[1])
+                self.assertEqual(stored.json_ext, self.stored_json_ext[source])
 
     def test_the_summary_row_is_masked_without_the_masked_data_right(self):
         for source in self.tasks:
@@ -255,3 +306,26 @@ class CandidateOrderingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
             with self.subTest(order=order):
                 self.assertEqual(self._ids("dup_unmasked", order),
                                  [str(candidate.id) for candidate in reversed(self.by_id)])
+
+
+class WhollyMaskedApproverValuesTest(TestCase):
+    """The review tasks of a summary source whose app is not installed: the approvers' merge values are masked
+    whole, whatever their keys."""
+
+    def test_every_value_and_an_unexpected_shape_are_masked(self):
+        task = SimpleNamespace(data={"column_values": {"k1": "v1"}}, json_ext={"additional_resolve_data": {
+            "1": {"beneficiaryIds": ["b"], "values": {"first_name": "Clear", "k1": "v1"}},
+            "2": {"benefitIds": ["c"], "values": "Clear"},
+            "3": {"benefitIds": ["d"]},
+        }})
+        wholly_masked_review_task(task)
+        self.assertEqual(task.json_ext["additional_resolve_data"], {
+            "1": {"beneficiaryIds": ["b"], "values": {"first_name": MASKED, "k1": MASKED}},
+            "2": {"benefitIds": ["c"], "values": MASKED},
+            "3": {"benefitIds": ["d"]},
+        })
+
+    def test_an_approver_payload_that_is_not_a_mapping_is_masked_whole(self):
+        task = SimpleNamespace(data={}, json_ext={"additional_resolve_data": ["Clear"]})
+        wholly_masked_review_task(task)
+        self.assertEqual(task.json_ext["additional_resolve_data"], MASKED)

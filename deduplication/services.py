@@ -26,7 +26,7 @@ from core.signals import register_service_signal
 from core.utils import to_json_safe_value
 from deduplication.apps import DeduplicationConfig
 from deduplication.column_resolution import resolve_columns, is_model_column
-from deduplication.masking import mask_review_task_data, mask_summary_values
+from deduplication.masking import MERGE_PERSON_FIELDS, mask_review_task_data, mask_summary_values
 from deduplication.models import DuplicateCandidate, ScanState
 from deduplication.optional_apps import require_beneficiary_deduplication, require_payment_deduplication
 from deduplication.sources import Candidate, MergePlan, MergeRefusal, Watermark, merge_preparers, order_pair, \
@@ -672,7 +672,6 @@ def merge_duplicate_beneficiaries(task_data, user_id):
     from social_protection.enrolment_hooks import enrolment_write
     from social_protection.models import Beneficiary
 
-    individual_fields = {"first_name", "last_name", "dob"}
     beneficiary_fields = {"status"}
 
     user = User.objects.get(id=user_id)
@@ -693,7 +692,7 @@ def merge_duplicate_beneficiaries(task_data, user_id):
     json_kwargs = {}
 
     for key, value in field_values.items():
-        if key in individual_fields:
+        if key in MERGE_PERSON_FIELDS:
             individual_kwargs[key] = value
         elif key in beneficiary_fields:
             beneficiary_kwargs[key] = value

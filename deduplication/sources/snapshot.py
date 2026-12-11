@@ -22,6 +22,12 @@ logger = logging.getLogger(__name__)
 # covers nobody until a later snapshot reads it.
 SEEN_LIMIT = 10000
 
+# Ids from the transaction's own id up to this many above it count as its own (its subtransactions take ids from
+# the cluster-wide counter while it runs). Too small a window reads a version the transaction wrote as old, so its
+# row counts as read without having been scanned; a version frozen more than 2^31 transactions ago that unwraps
+# inside the window only counts as not read, and its row is scanned again.
+OWN_WINDOW = 2 ** 24
+
 _STATEMENT_XMAX = "pg_snapshot_xmax(pg_current_snapshot())::text::bigint"
 _OWN = "pg_current_xact_id_if_assigned()::text::bigint"
 
@@ -35,10 +41,10 @@ def unwrapped(raw: str, xmax: str) -> str:
 def old(transaction_id: str, xmin: str, xmax: str, own: str) -> str:
     """SQL, true when a visible version written by ``transaction_id`` was committed before a snapshot whose
     ``xmin`` is given. A visible id at or above the statement's ``xmax`` that is not the statement's own
-    transaction (``own`` and above; NULL when it has no id) belongs to no running transaction: it is a frozen
-    version older than 2^31 transactions, unwrapped into the future."""
+    transaction (``own`` up to ``OWN_WINDOW`` above it; ``own`` is NULL when it has no id) belongs to no running
+    transaction: it is a frozen version older than 2^31 transactions, unwrapped into the future."""
     return (f"({transaction_id} < {xmin} OR ({transaction_id} >= {xmax} "
-            f"AND ({own} IS NULL OR {transaction_id} < {own})))")
+            f"AND ({own} IS NULL OR {transaction_id} < {own} OR {transaction_id} >= {own} + {OWN_WINDOW})))")
 
 
 def _version(table: str) -> str:
