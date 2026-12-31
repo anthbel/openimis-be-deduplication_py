@@ -139,7 +139,10 @@ A review task (source `deduplication_candidate`) holds a copy of its candidate's
 `data`. The module registers a masker for that source with `individual`'s task mask
 (`TaskMask.register_source`), so the task's `data` and `businessData` give the evidence masked
 the same way to a user without the masked-data right, on the task queries, the task history and
-through `duplicateCandidates { task }`. The beneficiary and payment review tasks
+through `duplicateCandidates { task }`. On the same paths its `jsonExt` gives that user the resolve
+payload of each approver (`additional_resolve_data`: the decision, the person kept and the note)
+with every value masked, and a payload of another shape replaced whole; the stored task is
+unchanged. The beneficiary and payment review tasks
 (`CreateDeduplicationReviewTasksService`, `CreateDeduplicationPaymentReviewTasksService`) store the
 summary row they were made from in `data.column_values`; maskers registered for those sources mask
 each value whose column reads a masked field, by the rule of the summaries, on the task, its node

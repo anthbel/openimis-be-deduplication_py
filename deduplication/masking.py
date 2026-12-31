@@ -49,11 +49,30 @@ def masked_evidence(subject_model, evidence):
 
 def mask_review_task(task):
     """Masks in place the candidate evidence a review task copies into its data, as ``masked_evidence`` masks
-    it. Registered with individual's task mask, which applies it for a reader without the masked-data right."""
+    it, and the resolve payload of each approver (decision, person kept, note), whole. Registered with
+    individual's task mask, which applies it for a reader without the masked-data right."""
     data = getattr(task, "data", None)
     if isinstance(data, dict) and "evidence" in data:
         data["evidence"] = masked_evidence(data.get("subject_model"), data["evidence"])
+    _mask_resolve_payloads(task)
     return task
+
+
+def _mask_resolve_payloads(task):
+    """Masks in place each approver's resolve payload in the task's json_ext: every value of a dict, a payload of
+    another shape whole. A resolve data that is not a dict of payloads is replaced whole."""
+    json_ext = getattr(task, "json_ext", None)
+    if not isinstance(json_ext, dict) or json_ext.get(RESOLVE_DATA_KEY) is None:
+        return
+    payloads = json_ext[RESOLVE_DATA_KEY]
+    if not isinstance(payloads, dict):
+        json_ext[RESOLVE_DATA_KEY] = MASK_PLACEHOLDER
+        return
+    for user_id, payload in payloads.items():
+        if isinstance(payload, dict):
+            _mask_every_value(payload)
+        else:
+            payloads[user_id] = MASK_PLACEHOLDER
 
 
 def mask_summary_values(model, column_values, person):

@@ -9,7 +9,7 @@ from django.test import TestCase
 
 from core.models.openimis_graphql_test_case import BaseTestContext, openIMISGraphQLTestCase
 from core.test_helpers import create_right_only_user
-from deduplication.masking import wholly_masked_review_task
+from deduplication.masking import mask_review_task, wholly_masked_review_task
 from deduplication.models import DuplicateCandidate
 from deduplication.services import (
     DUPLICATE_CANDIDATE_TASK_SOURCE, CreateDeduplicationPaymentReviewTasksService,
@@ -42,6 +42,20 @@ query Candidates($subject: String) {
   duplicateCandidates(subjectId: $subject, first: 10) { edges { node { task { data } } } }
 }
 """
+CANDIDATE_TASK_JSON_EXT_QUERY = """
+query Candidates($subject: String) {
+  duplicateCandidates(subjectId: $subject, first: 10) { edges { node { task { jsonExt } } } }
+}
+"""
+TASK_NODE_JSON_EXT_QUERY = """
+query Task($id: ID!) { node(id: $id) { ... on TaskGQLType { jsonExt } } }
+"""
+TASK_JSON_EXT_QUERY = """
+query { task(source: "%s") { edges { node { jsonExt } } } }
+"""
+TASK_HISTORY_JSON_EXT_QUERY = """
+query { taskHistory(source: "%s") { edges { node { jsonExt } } } }
+"""
 
 
 class ReviewTaskMaskingTest(openIMISGraphQLTestCase):
@@ -65,6 +79,14 @@ class ReviewTaskMaskingTest(openIMISGraphQLTestCase):
         )
         result = create_review_tasks([candidate.id], admin)
         assert result["success"] and result["data"][0]["success"], result
+        cls.task_id = result["data"][0]["data"]["id"]
+        cls.payloads = {
+            str(admin.id): {"decision": "same", "keep": cls.subject_a, "note": "Clear note on Taskfirst"},
+            "other": "Clear payload",
+        }
+        task = Task.objects.get(id=cls.task_id)
+        task.json_ext = {"additional_resolve_data": cls.payloads}
+        task.save(username=admin.username)
 
     def setUp(self):
         super().setUp()
@@ -111,6 +133,41 @@ class ReviewTaskMaskingTest(openIMISGraphQLTestCase):
         self.assertEqual({json.loads(edge["node"]["data"])["evidence"]["columns"]["first_name"] for edge in rows},
                          {"Taskfirst"})
 
+    def _resolve_payloads(self, name):
+        """The approvers' resolve payloads as ``name`` reads them in jsonExt on the task node, the task list, the
+        task history (its rows written since the payloads were recorded) and the task of the candidate's page."""
+        token = self.tokens[name]
+        node_id = graphene.relay.Node.to_global_id("TaskGQLType", str(self.task_id))
+        json_exts = [self._query(token, TASK_NODE_JSON_EXT_QUERY, {"id": node_id})["node"]["jsonExt"]]
+        for query, field in ((TASK_JSON_EXT_QUERY, "task"), (TASK_HISTORY_JSON_EXT_QUERY, "taskHistory")):
+            edges = self._query(token, query % DUPLICATE_CANDIDATE_TASK_SOURCE)[field]["edges"]
+            found = [edge["node"]["jsonExt"] for edge in edges if edge["node"]["jsonExt"]]
+            self.assertTrue(found, field)
+            json_exts += found
+        payloads = [json.loads(value).get("additional_resolve_data") for value in json_exts]
+        self.assertTrue(all(payloads))
+        return payloads
+
+    def test_the_resolve_payloads_are_masked_whole_without_the_masked_data_right(self):
+        masked = {user_id: {key: MASKED for key in payload} if isinstance(payload, dict) else MASKED
+                  for user_id, payload in self.payloads.items()}
+        for payloads in self._resolve_payloads("triage"):
+            self.assertEqual(payloads, masked)
+
+    def test_the_task_of_a_candidate_masks_the_resolve_payloads_without_the_masked_data_right(self):
+        for name, clear in (("duplicates", False), ("dup_unmasked", True)):
+            data = self._query(self.tokens[name], CANDIDATE_TASK_JSON_EXT_QUERY, {"subject": self.subject_a})
+            edge, = data["duplicateCandidates"]["edges"]
+            payloads = json.loads(edge["node"]["task"]["jsonExt"])["additional_resolve_data"]
+            self.assertEqual("Clear note on Taskfirst" in json.dumps(payloads), clear, name)
+            self.assertEqual(self.subject_a in json.dumps(payloads), clear, name)
+
+    def test_the_resolve_payloads_are_clear_with_the_masked_data_right_and_stored_unchanged(self):
+        for payloads in self._resolve_payloads("triage_unmasked"):
+            self.assertEqual(payloads, self.payloads)
+        self._resolve_payloads("triage")
+        self.assertEqual(Task.objects.get(id=self.task_id).json_ext, {"additional_resolve_data": self.payloads})
+
     def test_a_reader_with_the_masked_data_right_reads_the_evidence(self):
         node, = self._task_nodes("triage_unmasked")
         self.assertEqual(json.loads(node["data"])["evidence"]["columns"]["first_name"], "Taskfirst")
@@ -120,15 +177,6 @@ class ReviewTaskMaskingTest(openIMISGraphQLTestCase):
 
 TASK_NODE_QUERY = """
 query Task($id: ID!) { node(id: $id) { ... on TaskGQLType { data businessData } } }
-"""
-TASK_NODE_JSON_EXT_QUERY = """
-query Task($id: ID!) { node(id: $id) { ... on TaskGQLType { jsonExt } } }
-"""
-TASK_JSON_EXT_QUERY = """
-query { task(source: "%s") { edges { node { jsonExt } } } }
-"""
-TASK_HISTORY_JSON_EXT_QUERY = """
-query { taskHistory(source: "%s") { edges { node { jsonExt } } } }
 """
 # The merge values an approver records on a review task: person columns by their bare name, the reviewed row's
 # status and json_ext keys.
@@ -306,6 +354,21 @@ class CandidateOrderingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
             with self.subTest(order=order):
                 self.assertEqual(self._ids("dup_unmasked", order),
                                  [str(candidate.id) for candidate in reversed(self.by_id)])
+
+
+class CandidateResolvePayloadMaskTest(TestCase):
+    """A resolve payload of a candidate review task is masked whatever its shape."""
+
+    def test_a_resolve_data_that_is_not_a_mapping_is_masked_whole(self):
+        task = SimpleNamespace(data=None, json_ext={"additional_resolve_data": ["Clear"], "other": 1})
+        mask_review_task(task)
+        self.assertEqual(task.json_ext, {"additional_resolve_data": MASKED, "other": 1})
+
+    def test_a_task_without_a_resolve_payload_is_left_as_it_is(self):
+        for json_ext in (None, {}, {"additional_resolve_data": None}):
+            task = SimpleNamespace(data={"id": "c"}, json_ext=json_ext)
+            mask_review_task(task)
+            self.assertEqual(task.json_ext, json_ext)
 
 
 class WhollyMaskedApproverValuesTest(TestCase):
