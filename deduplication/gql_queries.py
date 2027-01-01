@@ -4,6 +4,7 @@ from django.utils.translation import gettext as _
 from graphene_django import DjangoObjectType
 
 from core import ExtendedConnection
+from deduplication.access import check_signed_in
 from deduplication.apps import DeduplicationConfig
 from deduplication.masking import masked_decision_note, masked_evidence
 from deduplication.models import DuplicateCandidate
@@ -56,7 +57,8 @@ class DuplicateCandidateGQLType(DjangoObjectType):
         connection from a task all go through get_queryset.
         """
         user = info.context.user
-        if user.is_anonymous or not user.id or not user.has_perms(DeduplicationConfig.gql_query_duplicates_perms):
+        check_signed_in(user)
+        if not user.has_perms(DeduplicationConfig.gql_query_duplicates_perms):
             raise PermissionDenied(_("unauthorized"))
         return DuplicateCandidate.get_queryset(queryset, user)
 

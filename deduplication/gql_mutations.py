@@ -1,8 +1,8 @@
 import graphene
-from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError, PermissionDenied
 
 from core.schema import OpenIMISMutation
+from deduplication.access import check_signed_in
 from deduplication.apps import DeduplicationConfig
 from deduplication.models import DuplicateCandidate
 from deduplication.optional_apps import require_beneficiary_deduplication, require_payment_deduplication
@@ -33,8 +33,7 @@ class CreateDeduplicationReviewMutation(OpenIMISMutation):
     @classmethod
     def _validate(cls, user, **data):
         summary = data.get("summary")
-        if type(user) is AnonymousUser or not user.id:
-            raise ValidationError("mutation.authentication_required")
+        check_signed_in(user)
         if not user.has_perms(DeduplicationConfig.gql_create_deduplication_review_perms):
             raise PermissionDenied("unauthorized")
         require_beneficiary_deduplication()
@@ -74,8 +73,7 @@ class CreateDeduplicationPaymentReviewMutation(OpenIMISMutation):
     @classmethod
     def _validate(cls, user, **data):
         summary = data.get("summary")
-        if type(user) is AnonymousUser or not user.id:
-            raise ValidationError("mutation.authentication_required")
+        check_signed_in(user)
         # A known discrepancy, left as it stands: this *payment* mutation checks the
         # beneficiary review right (172001), so that
         # gql_create_deduplication_payment_review_perms (172002) is declared but read
@@ -119,8 +117,7 @@ class RunDuplicateScanMutation(OpenIMISMutation):
 
     @classmethod
     def _validate(cls, user, **data):
-        if type(user) is AnonymousUser or not user.id:
-            raise ValidationError("mutation.authentication_required")
+        check_signed_in(user)
         if not user.has_perms(DeduplicationConfig.gql_run_scan_perms):
             raise PermissionDenied("unauthorized")
 
@@ -159,8 +156,7 @@ class ResolveDuplicateCandidateMutation(OpenIMISMutation):
 
     @classmethod
     def _validate(cls, user, **data):
-        if type(user) is AnonymousUser or not user.id:
-            raise ValidationError("mutation.authentication_required")
+        check_signed_in(user)
         if not user.has_perms(DeduplicationConfig.gql_resolve_duplicate_perms):
             raise PermissionDenied("unauthorized")
         if data.get('decision') not in ('same', 'different'):
@@ -203,8 +199,7 @@ class CreateDuplicateReviewTasksMutation(OpenIMISMutation):
 
     @classmethod
     def _validate(cls, user, **data):
-        if type(user) is AnonymousUser or not user.id:
-            raise ValidationError("mutation.authentication_required")
+        check_signed_in(user)
         if not user.has_perms(DeduplicationConfig.gql_create_deduplication_review_perms):
             raise PermissionDenied("unauthorized")
         if not data.get('ids'):

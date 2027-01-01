@@ -78,7 +78,7 @@ def _execute_fresh_copy(file_name):
 
 
 def _user():
-    return mock.Mock(id=1, has_perms=mock.Mock(return_value=True))
+    return mock.Mock(id=1, is_anonymous=False, has_perms=mock.Mock(return_value=True))
 
 
 class StartupWithoutPaymentAppsTest(SimpleTestCase):
@@ -171,7 +171,7 @@ def _registered_maskers(absent=None):
 
 
 def _reader(may_see_masked):
-    user = mock.Mock(id=1, has_perms=mock.Mock(return_value=may_see_masked))
+    user = mock.Mock(id=1, is_anonymous=False, has_perms=mock.Mock(return_value=may_see_masked))
     return SimpleNamespace(context=SimpleNamespace(user=user))
 
 
@@ -251,9 +251,9 @@ class RefusalWithoutPaymentAppsTest(SimpleTestCase):
     def test_the_summary_resolvers_refuse(self):
         with _without_optional_apps():
             with self.assertRaises(OptionalAppsMissing) as beneficiary:
-                Query().resolve_beneficiary_deduplication_summary(mock.Mock(), columns=["dob"], benefit_plan_id="x")
+                Query().resolve_beneficiary_deduplication_summary(_reader(True), columns=["dob"], benefit_plan_id="x")
             with self.assertRaises(OptionalAppsMissing) as payment:
-                Query().resolve_benefit_deduplication_summary(mock.Mock(), columns=["dob"], payment_cycle_id="x")
+                Query().resolve_benefit_deduplication_summary(_reader(True), columns=["dob"], payment_cycle_id="x")
 
         self.assertRefused(beneficiary, "social_protection")
         self.assertRefused(payment, "payroll")
