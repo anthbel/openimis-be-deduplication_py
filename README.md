@@ -133,7 +133,8 @@ source `kind`.
 user without the masked-data right (900101), each value of its `columns` that reads a field
 the mask of the subject model masks (`individual`'s person or group mask, with the fields
 other modules register) is masked by that mask; every value is masked when `subject_model`
-names no model. Other evidence keys are given as stored.
+names no model. Other evidence keys are given as stored. The same user reads `decisionNote` as
+the string mask, whole, and an empty note as empty.
 
 A review task (source `deduplication_candidate`) holds a copy of its candidate's evidence in its
 `data`. The module registers a masker for that source with `individual`'s task mask
@@ -153,7 +154,11 @@ every value of `data.column_values`, whatever the column.
 
 For a user without the masked-data right, an `orderBy` term of `duplicateCandidates` whose path
 traverses a JSON field (the evidence, or one reached through a relation such as the review task's
-`data`) or names no field is left out (logged at info), and the primary key orders last.
+`data`), names no field, or reads a masked field (`decisionNote`, or one reached through a relation)
+is left out (logged at info), and the primary key orders last. The note is declared masked with
+`core.data_masking` (`DuplicateCandidateMask`, for the model `DuplicateCandidate`), so the lists of the
+other modules that read the registered masks (`individual`'s `MaskedOrderedConnectionField`) leave out
+an ordering on it too.
 
 Services (`deduplication/services.py`):
 

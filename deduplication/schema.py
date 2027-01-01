@@ -39,7 +39,7 @@ def _rows_in_scope(rows, visible):
 
 class MaskedCandidateConnectionField(OrderedDjangoFilterConnectionField):
     """Core's ordered connection leaving out, for a user without the masked-data right, the ``orderBy`` terms
-    that order by the evidence (``unmasked_candidate_order_by``)."""
+    that order by the evidence or the note (``unmasked_candidate_order_by``)."""
 
     @classmethod
     def resolve_queryset(cls, connection, iterable, info, args, filtering_args, filterset_class):

@@ -308,7 +308,7 @@ query { duplicateCandidates(first: 10, kind: "ordering", orderBy: ["%s"]) { edge
 
 
 class CandidateOrderingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
-    """An ordering on the candidates' evidence is left out for a user without the masked-data right."""
+    """An ordering on the candidates' evidence or note is left out for a user without the masked-data right."""
 
     @classmethod
     def setUpTestData(cls):
@@ -330,6 +330,7 @@ class CandidateOrderingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
         cls.by_id = sorted(candidates, key=lambda candidate: str(candidate.id))
         for candidate, name in zip(cls.by_id, ("Zelda", "Abel")):
             candidate.evidence = {"columns": {"first_name": name}}
+            candidate.decision_note = f"{name} is known to the office"
             candidate.save()
         result = create_review_tasks([candidate.id for candidate in cls.by_id], admin)
         assert result["success"] and all(task["success"] for task in result["data"]), result
@@ -351,6 +352,22 @@ class CandidateOrderingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
 
     def test_an_ordering_on_the_evidence_applies_with_the_masked_data_right(self):
         for order in self.ORDERS:
+            with self.subTest(order=order):
+                self.assertEqual(self._ids("dup_unmasked", order),
+                                 [str(candidate.id) for candidate in reversed(self.by_id)])
+
+    NOTE_ORDERS = ("decision_note", "decisionNote", "task__duplicate_candidates__decision_note",
+                   "task_DuplicateCandidates_DecisionNote")
+
+    def test_an_ordering_on_the_note_is_left_out_without_the_masked_data_right(self):
+        by_id = [str(candidate.id) for candidate in self.by_id]
+        for order in self.NOTE_ORDERS:
+            with self.subTest(order=order):
+                self.assertEqual(self._ids("duplicates", order), by_id)
+                self.assertEqual(self._ids("duplicates", f"-{order}"), by_id)
+
+    def test_an_ordering_on_the_note_applies_with_the_masked_data_right(self):
+        for order in self.NOTE_ORDERS:
             with self.subTest(order=order):
                 self.assertEqual(self._ids("dup_unmasked", order),
                                  [str(candidate.id) for candidate in reversed(self.by_id)])

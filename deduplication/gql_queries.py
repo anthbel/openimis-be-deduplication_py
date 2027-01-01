@@ -5,7 +5,7 @@ from graphene_django import DjangoObjectType
 
 from core import ExtendedConnection
 from deduplication.apps import DeduplicationConfig
-from deduplication.masking import masked_evidence
+from deduplication.masking import masked_decision_note, masked_evidence
 from deduplication.models import DuplicateCandidate
 from individual.data_masking import context_may_see_masked
 
@@ -65,3 +65,7 @@ class DuplicateCandidateGQLType(DjangoObjectType):
         if context_may_see_masked(info):
             return self.evidence
         return masked_evidence(self.subject_model, self.evidence)
+
+    def resolve_decision_note(self, info):
+        """The reviewer's note, masked whole unless the user may see masked data."""
+        return self.decision_note if context_may_see_masked(info) else masked_decision_note(self.decision_note)
