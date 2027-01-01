@@ -14,7 +14,9 @@ from deduplication.tests.helpers import LogInHelper
 from individual.apps import IndividualConfig
 from individual.data_masking import GroupMask, IndividualMask
 from individual.models import Group, Individual
-from deduplication.services import CreateDeduplicationPaymentReviewTasksService, CreateDeduplicationReviewTasksService
+from deduplication.services import (
+    CreateDeduplicationPaymentReviewTasksService, CreateDeduplicationReviewTasksService, create_review_tasks,
+)
 from payroll.models import BenefitConsumption
 from social_protection.models import Beneficiary, BeneficiaryStatus, BenefitPlan
 from tasks_management.models import Task, TaskExecutor, TaskGroup
@@ -26,6 +28,18 @@ CANDIDATES_QUERY = """
 query Candidates($subject: String) {
   duplicateCandidates(subjectId: $subject, first: 10) { edges { node { kind evidence } } }
 }
+"""
+NOTES_QUERY = """
+query Candidates($subject: String) {
+  duplicateCandidates(subjectId: $subject, first: 10) { edges { node { id kind decisionNote } } }
+}
+"""
+NOTE_NODE_QUERY = """
+query Candidate($id: ID!) { node(id: $id) { ... on DuplicateCandidateGQLType { decisionNote } } }
+"""
+TASK_NOTES_QUERY = """
+query Task($id: ID!) { node(id: $id) { ... on TaskGQLType {
+  duplicateCandidates { edges { node { decisionNote } } } } } }
 """
 BENEFICIARY_SUMMARY_QUERY = """
 query Summary($plan: UUID!) {
@@ -141,6 +155,62 @@ class CandidateEvidenceMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
         self._evidence(self.masked_token, self.subject_a)
         stored = DuplicateCandidate.objects.get(subject_a=self.subject_a, kind="demographic")
         self.assertEqual(stored.evidence["columns"]["first_name"], "Maskfirst")
+
+
+class CandidateNoteMaskingTest(openIMISGraphQLTestCase):
+    """The reviewer's note is masked whole for a reader without the masked-data right, on every path to the
+    candidate."""
+
+    NOTE = "Same person as Maskfirst Clearlast, +25779000001"
+
+    @classmethod
+    def setUpTestData(cls):
+        admin = LogInHelper().get_or_create_user_api()
+        rights = ["gql_query_duplicates_perms", "gql_task_search_perms", "gql_task_group_search_perms",
+                  "gql_task_group_create_perms", "gql_task_group_update_perms", "gql_task_group_delete_perms"]
+        cls.tokens = {
+            name: BaseTestContext(user=create_right_only_user(f"dedup_note_{name}", perms)).get_jwt()
+            for name, perms in (("masked", rights), ("unmasked", [*rights, UNMASK]))}
+        persons = []
+        for _ in range(2):
+            person = Individual(first_name="Maskfirst", last_name="Clearlast", dob="1990-01-01")
+            person.save(username=admin.username)
+            persons.append(str(person.id))
+        cls.subject_a, subject_b = order_pair(*persons)
+        noted, unnoted = [DuplicateCandidate.objects.create(
+            subject_model="individual.Individual", subject_a=cls.subject_a, subject_b=subject_b, kind=kind,
+            source="TestSource", status=status, decision_note=note,
+        ) for kind, status, note in (("demographic", DuplicateCandidate.Status.DISMISSED, cls.NOTE),
+                                     ("identifier", DuplicateCandidate.Status.OPEN, ""))]
+        result = create_review_tasks([unnoted.id], admin)
+        assert result["success"] and result["data"][0]["success"], result
+        cls.task_id = result["data"][0]["data"]["id"]
+        DuplicateCandidate.objects.filter(id=noted.id).update(task_id=cls.task_id)
+        cls.candidate_id = noted.id
+
+    def _data(self, name, query, variables):
+        response = self.query(query, variables=variables,
+                              headers={"HTTP_AUTHORIZATION": f"Bearer {self.tokens[name]}"})
+        self.assertResponseNoErrors(response)
+        return json.loads(response.content)["data"]
+
+    def _notes(self, name):
+        """The notes of the candidates by the list, the candidate's node and its review task."""
+        edges = self._data(name, NOTES_QUERY, {"subject": self.subject_a})["duplicateCandidates"]["edges"]
+        listed = {edge["node"]["kind"]: edge["node"]["decisionNote"] for edge in edges}
+        [node_id] = [edge["node"]["id"] for edge in edges if edge["node"]["kind"] == "demographic"]
+        node = self._data(name, NOTE_NODE_QUERY, {"id": node_id})["node"]["decisionNote"]
+        task_id = graphene.relay.Node.to_global_id("TaskGQLType", self.task_id)
+        task = self._data(name, TASK_NOTES_QUERY, {"id": task_id})["node"]["duplicateCandidates"]["edges"]
+        return listed, node, sorted(edge["node"]["decisionNote"] for edge in task)
+
+    def test_the_note_is_masked_without_the_masked_data_right(self):
+        self.assertEqual(self._notes("masked"), ({"demographic": MASKED, "identifier": ""}, MASKED, ["", MASKED]))
+
+    def test_the_note_is_clear_with_the_masked_data_right_and_stored_unchanged(self):
+        self.assertEqual(self._notes("unmasked"),
+                         ({"demographic": self.NOTE, "identifier": ""}, self.NOTE, ["", self.NOTE]))
+        self.assertEqual(DuplicateCandidate.objects.get(id=self.candidate_id).decision_note, self.NOTE)
 
 
 class SummaryMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):

@@ -2,12 +2,16 @@
 duplication summary. Each column is a field lookup or a json_ext key of the model it is read on, as
 ``column_resolution.resolve_columns`` splits them; both readings are checked."""
 import copy
+import logging
 
 from django.apps import apps
 
 from core.data_masking import DataMaskAbs, MaskingClassStorage
-from individual.data_masking import MASK_PLACEHOLDER, IndividualMask, reads_masked_field
+from individual.data_masking import MASK_PLACEHOLDER, IndividualMask, may_see_masked, order_lookups, \
+    reads_masked_field
 from tasks_management.data_masking import unmasked_json_order_by
+
+logger = logging.getLogger(__name__)
 
 JSON_EXT = "json_ext"
 JSON_LOOKUP = JSON_EXT + "__"
@@ -16,6 +20,8 @@ JSON_LOOKUP = JSON_EXT + "__"
 MERGE_PERSON_FIELDS = ("first_name", "last_name", "dob")
 # The task's json_ext key under which each approver's resolve payload is kept, by user id (tasks_management).
 RESOLVE_DATA_KEY = "additional_resolve_data"
+# The candidate's column holding the reviewer's note.
+NOTE_FIELD = "decision_note"
 
 
 def reads_masked_column(model, column, person=None):
@@ -45,6 +51,12 @@ def masked_evidence(subject_model, evidence):
         if model is None or reads_masked_column(model, column):
             masked["columns"][column] = mask.anonymize(value)
     return masked
+
+
+def masked_decision_note(note):
+    """A candidate's ``decision_note`` for a reader without the masked-data right: replaced whole by the string
+    mask, as ``mask_review_task`` replaces the note in the task; an empty note stays empty."""
+    return MASK_PLACEHOLDER if note else note
 
 
 def mask_review_task(task):
@@ -180,5 +192,14 @@ def wholly_masked_review_task(task):
 
 def unmasked_candidate_order_by(user, model, order_by):
     """``order_by`` as tasks_management's ``unmasked_json_order_by`` leaves it for every user without the
-    masked-data right: a candidate's evidence, and the data of its review task, hold person values."""
+    masked-data right, less the terms that order by a candidate's note, through any relation: a candidate's
+    evidence and note, and the data of its review task, hold person values."""
+    if order_by and not may_see_masked(user):
+        terms = [order_by] if isinstance(order_by, str) else list(order_by)
+        kept = [term for term in terms
+                if not any(NOTE_FIELD in lookup.split("__") for lookup in order_lookups([term]))]
+        if len(kept) < len(terms):
+            logger.info("orderBy %s of %s left out for a user without the masked-data right",
+                        [term for term in terms if term not in kept], model.__name__)
+        order_by = kept or [model._meta.pk.name]
     return unmasked_json_order_by(user, model, order_by)
