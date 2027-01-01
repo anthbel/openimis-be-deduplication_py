@@ -20,8 +20,18 @@ JSON_LOOKUP = JSON_EXT + "__"
 MERGE_PERSON_FIELDS = ("first_name", "last_name", "dob")
 # The task's json_ext key under which each approver's resolve payload is kept, by user id (tasks_management).
 RESOLVE_DATA_KEY = "additional_resolve_data"
-# The candidate's column holding the reviewer's note.
-NOTE_FIELD = "decision_note"
+
+
+class DuplicateCandidateMask(DataMaskAbs):
+    """The masked field of a candidate: the reviewer's note. The lists of every module that read the registered
+    masks leave out an ordering on it through any relation."""
+
+    masking_model = "DuplicateCandidate"
+    anon_fields = ["decision_note"]
+    masking_enabled = True
+
+    def anonymize(self, value):
+        return masked_decision_note(value)
 
 
 def reads_masked_column(model, column, person=None):
@@ -192,12 +202,12 @@ def wholly_masked_review_task(task):
 
 def unmasked_candidate_order_by(user, model, order_by):
     """``order_by`` as tasks_management's ``unmasked_json_order_by`` leaves it for every user without the
-    masked-data right, less the terms that order by a candidate's note, through any relation: a candidate's
-    evidence and note, and the data of its review task, hold person values."""
+    masked-data right, less the terms that read a masked field through any relation, a candidate's note included:
+    a candidate's evidence and note, and the data of its review task, hold person values."""
     if order_by and not may_see_masked(user):
         terms = [order_by] if isinstance(order_by, str) else list(order_by)
         kept = [term for term in terms
-                if not any(NOTE_FIELD in lookup.split("__") for lookup in order_lookups([term]))]
+                if not any(reads_masked_field(model, lookup) for lookup in order_lookups([term]))]
         if len(kept) < len(terms):
             logger.info("orderBy %s of %s left out for a user without the masked-data right",
                         [term for term in terms if term not in kept], model.__name__)

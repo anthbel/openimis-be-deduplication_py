@@ -154,8 +154,11 @@ every value of `data.column_values`, whatever the column.
 
 For a user without the masked-data right, an `orderBy` term of `duplicateCandidates` whose path
 traverses a JSON field (the evidence, or one reached through a relation such as the review task's
-`data`), names no field, or reads `decisionNote` is left out (logged at info), and the primary key
-orders last.
+`data`), names no field, or reads a masked field (`decisionNote`, or one reached through a relation)
+is left out (logged at info), and the primary key orders last. The note is declared masked with
+`core.data_masking` (`DuplicateCandidateMask`, for the model `DuplicateCandidate`), so the lists of the
+other modules that read the registered masks (`individual`'s `MaskedOrderedConnectionField`) leave out
+an ordering on it too.
 
 Services (`deduplication/services.py`):
 

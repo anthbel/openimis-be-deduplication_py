@@ -87,6 +87,7 @@ class DeduplicationConfig(AppConfig):
         self.__register_builtin_sources()
         self.__connect_task_bridge()
         self.__register_review_task_maskers()
+        self.__register_candidate_mask()
 
     @classmethod
     def __load_config(cls, cfg):
@@ -132,6 +133,13 @@ class DeduplicationConfig(AppConfig):
 
             payment_masker = summary_review_task_masker(BenefitConsumption)
         TaskMask.register_source(CreateDeduplicationPaymentReviewTasksService.get_class_name(), payment_masker)
+
+    @classmethod
+    def __register_candidate_mask(cls):
+        from core.data_masking import MaskingClassRegistryPoint
+        from deduplication.masking import DuplicateCandidateMask
+
+        MaskingClassRegistryPoint.register_masking_class([DuplicateCandidateMask()])
 
     @classmethod
     def __connect_task_bridge(cls):

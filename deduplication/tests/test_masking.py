@@ -6,7 +6,7 @@ import graphene
 
 from core.models.openimis_graphql_test_case import BaseTestContext, openIMISGraphQLTestCase
 from core.mutation_log_secrets import MASK
-from core.test_helpers import create_right_only_user
+from core.test_helpers import create_right_only_user, create_test_interactive_user
 from deduplication.models import DuplicateCandidate
 from deduplication.sources import order_pair
 from deduplication.tests.data.dedup_beneficiary import benefit_plan_data
@@ -211,6 +211,55 @@ class CandidateNoteMaskingTest(openIMISGraphQLTestCase):
         self.assertEqual(self._notes("unmasked"),
                          ({"demographic": self.NOTE, "identifier": ""}, self.NOTE, ["", self.NOTE]))
         self.assertEqual(DuplicateCandidate.objects.get(id=self.candidate_id).decision_note, self.NOTE)
+
+
+class CandidateNoteOrderingTest(openIMISGraphQLTestCase):
+    """A list of another module that reads the registered masks leaves out an ordering on a candidate's note for a
+    reader without the masked-data right."""
+
+    ORDERS = ("user_created__task_user_created__duplicate_candidates__decision_note",
+              "userCreated_TaskUserCreated_DuplicateCandidates_DecisionNote")
+
+    @classmethod
+    def setUpTestData(cls):
+        rights = ["gql_individual_search_perms"]
+        cls.tokens = {
+            name: BaseTestContext(user=create_right_only_user(f"dedup_norder_{name}", perms)).get_jwt()
+            for name, perms in (("masked", rights), ("unmasked", [*rights, UNMASK]))}
+        persons = {}
+        for name in ("one", "two"):
+            creator = create_test_interactive_user(username=f"dedup_norder_{name}")
+            person = Individual(first_name="Ordered", last_name="Notepair", dob="1990-01-01")
+            person.save(username=creator.username)
+            persons[str(person.id)] = creator
+        cls.by_id = sorted(persons)
+        for person_id, note in zip(cls.by_id, ("Zelda is known", "Abel is known")):
+            creator = persons[person_id]
+            task = Task(source="dedup_norder", status=Task.Status.ACCEPTED, business_status={}, data={})
+            task.save(username=creator.username)
+            DuplicateCandidate.objects.create(
+                subject_model="individual.Individual", subject_a=f"{person_id}-a", subject_b=f"{person_id}-b",
+                kind="demographic", source="TestSource", task=task, decision_note=note)
+
+    def _ids(self, name, order):
+        response = self.query(
+            f'{{ individual(lastName_Iexact: "Notepair", orderBy: ["{order}"]) {{ edges {{ node {{ id }} }} }} }}',
+            headers={"HTTP_AUTHORIZATION": f"Bearer {self.tokens[name]}"})
+        self.assertResponseNoErrors(response)
+        edges = json.loads(response.content)["data"]["individual"]["edges"]
+        return [graphene.relay.Node.from_global_id(edge["node"]["id"])[1] for edge in edges]
+
+    def test_an_ordering_on_the_note_is_left_out_without_the_masked_data_right(self):
+        for order in self.ORDERS:
+            with self.subTest(order=order):
+                self.assertEqual(self._ids("masked", order), self.by_id)
+                self.assertEqual(self._ids("masked", f"-{order}"), self.by_id)
+
+    def test_an_ordering_on_the_note_applies_with_the_masked_data_right(self):
+        for order in self.ORDERS:
+            with self.subTest(order=order):
+                self.assertEqual(self._ids("unmasked", order), self.by_id[::-1])
+                self.assertEqual(self._ids("unmasked", f"-{order}"), self.by_id)
 
 
 class SummaryMaskingTest(MaskedFieldsMixin, openIMISGraphQLTestCase):
