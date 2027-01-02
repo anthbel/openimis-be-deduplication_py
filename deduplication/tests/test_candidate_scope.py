@@ -22,7 +22,7 @@ from tasks_management.models import Task, TaskExecutor, TaskGroup
 from tasks_management.services import TaskService
 
 RIGHTS = ["gql_query_duplicates_perms", "gql_beneficiary_search_perms", "gql_resolve_duplicate_perms",
-          "gql_create_deduplication_review_perms"]
+          "gql_create_deduplication_review_perms", "gql_task_search_perms"]
 
 CANDIDATES_QUERY = """
 query { duplicateCandidates(first: 50) { totalCount edges { node { id } } } }

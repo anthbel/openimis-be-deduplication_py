@@ -36,7 +36,7 @@ class DuplicateCandidateAccessTest(openIMISGraphQLTestCase):
         cls.admin = LogInHelper().get_or_create_user_api()
         cls.admin_token = BaseTestContext(user=cls.admin).get_jwt()
 
-        role = create_test_role([], name="DedupNoRights", is_system=0)
+        role = create_test_role(["gql_task_search_perms"], name="DedupNoRights", is_system=0)
         cls.limited = create_test_interactive_user(
             username="DedupNoRightsUser", password="TestPasswordTest2!", roles=[role.id],
         )
@@ -47,8 +47,8 @@ class DuplicateCandidateAccessTest(openIMISGraphQLTestCase):
         b = Individual(first_name="B", last_name="Two", dob="1990-01-01")
         b.save(username=cls.admin.username)
         subject_a, subject_b = order_pair(str(a.id), str(b.id))
-        # The limited user executes the task, so the task is readable to it; the candidates it
-        # links to still require the candidate right.
+        # The limited user executes the task and holds the task right, so the task is readable to it;
+        # the candidates it links to still require the candidate right.
         group = TaskGroup(code="dedup-access", completion_policy=TaskGroup.TaskGroupCompletionPolicy.ANY)
         group.save(username=cls.admin.username)
         TaskExecutor(user=cls.limited, task_group=group).save(username=cls.admin.username)
@@ -89,9 +89,11 @@ class DuplicateCandidateAccessTest(openIMISGraphQLTestCase):
         self.assertEqual(body["data"]["node"]["kind"], "demographic")
 
     def test_task_reverse_connection_is_refused_to_an_anonymous_user(self):
-        # Task row security hides the task itself, so the connection is never reached.
+        # The task itself is not answered, so the connection is never reached.
         body = self._run(self.TASK_CANDIDATES_QUERY, self.task_gid)
-        self.assertIsNone(body["data"]["node"], body)
+        self.assertIsNone((body.get("data") or {}).get("node"), body)
+        codes = {(error.get("extensions") or {}).get("code") for error in body.get("errors", [])}
+        self.assertLessEqual(codes, {"UNAUTHENTICATED"}, body)
 
     def test_task_reverse_connection_is_refused_without_the_query_right(self):
         body = self._run(self.TASK_CANDIDATES_QUERY, self.task_gid, self.limited_token)
