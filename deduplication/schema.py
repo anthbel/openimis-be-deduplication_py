@@ -1,8 +1,8 @@
 import graphene
-from django.contrib.auth.models import AnonymousUser
 from django.db.models import Q
 
 from core.schema import OrderedDjangoFilterConnectionField
+from deduplication.access import check_signed_in
 from deduplication.apps import DeduplicationConfig
 from deduplication.column_resolution import check_summary_columns
 from deduplication.gql_mutations import (
@@ -164,7 +164,8 @@ class Query(graphene.ObjectType):
 
     @staticmethod
     def _check_permissions(user, perms):
-        if type(user) is AnonymousUser or not user.id or not user.has_perms(perms):
+        check_signed_in(user)
+        if not user.has_perms(perms):
             raise PermissionError("Unauthorized")
 
 

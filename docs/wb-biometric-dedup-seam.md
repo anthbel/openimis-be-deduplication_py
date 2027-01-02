@@ -473,7 +473,9 @@ returns `{ ok, code, message }` by running `check_resolve` and writes nothing: `
 refusal's `deduplication.resolve.<reason>` code and English message when `resolveDuplicateCandidate`
 would refuse the decision, and true (`code` and `message` null) otherwise, including for a candidate
 that is no longer `OPEN`. It needs `gql_query_duplicates_perms`, like the candidate queries; a
-caller without it gets the `Unauthorized` GraphQL error and no result. An unknown `decision` or a
+signed-in caller without it gets the `Unauthorized` GraphQL error and no result. A caller who is not
+signed in gets HTTP 401 with the code `UNAUTHENTICATED`, on every query, `node` lookup and mutation
+of the module, before any right is checked. An unknown `decision` or a
 missing candidate is a GraphQL error. The candidate queries, the `node` lookup and a task's
 `duplicateCandidates` give a pair only when both subjects are within the user's locations
 (`DuplicateCandidate.get_queryset`, which applies the subject model's own `get_queryset`); for

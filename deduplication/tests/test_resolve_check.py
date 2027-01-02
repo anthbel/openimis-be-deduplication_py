@@ -6,6 +6,7 @@ from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
+from core.gql_errors import FORBIDDEN, UNAUTHENTICATED
 from core.models.openimis_graphql_test_case import openIMISGraphQLTestCase, BaseTestContext
 from core.test_helpers import create_test_interactive_user
 from deduplication.models import DuplicateCandidate
@@ -276,12 +277,13 @@ class ResolveCheckQueryTest(_PairFixture, openIMISGraphQLTestCase):
         a, b = self._subjects()
         candidate = self._candidate(a, b)
 
-        for name, token in (("resolve right only", self.blind_token), ("anonymous", None)):
+        for name, token, code in (("resolve right only", self.blind_token, FORBIDDEN),
+                                  ("anonymous", None, UNAUTHENTICATED)):
             with self.subTest(name):
                 body = self._check(candidate, "same", str(a.id), token)
                 self.assertTrue(body.get("errors"), body)
                 self.assertIsNone((body.get("data") or {}).get("duplicateCandidateResolveCheck"))
-                self.assertRegex(body["errors"][0]["message"], r"(?i)unauthori[sz]ed")
+                self.assertEqual(body["errors"][0]["extensions"]["code"], code)
 
     def test_an_unknown_decision_is_a_graphql_error(self):
         a, b = self._subjects()

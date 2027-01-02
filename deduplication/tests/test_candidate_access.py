@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import graphene
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import PermissionDenied
+from core.gql_errors import AuthenticationRequired
 from core.models.openimis_graphql_test_case import openIMISGraphQLTestCase, BaseTestContext
 from core.test_helpers import create_test_interactive_user, create_test_role
 from deduplication.apps import DeduplicationConfig
@@ -106,5 +106,5 @@ class DuplicateCandidateAccessTest(openIMISGraphQLTestCase):
 
     def test_type_queryset_refuses_an_anonymous_context(self):
         info = SimpleNamespace(context=SimpleNamespace(user=AnonymousUser()))
-        with self.assertRaises(PermissionDenied):
+        with self.assertRaises(AuthenticationRequired):
             DuplicateCandidateGQLType.get_queryset(DuplicateCandidate.objects.all(), info)
